@@ -34,9 +34,9 @@ MODULE_PARM_DESC(page_cache, "Serve sectors from the last NAND page read (defaul
  * read the NAND pages they cover straight into the segment, in one MTD read
  * (two 2 KiB NAND pages per 4 KiB segment).
  */
-static bool multi;
+static bool multi = true;
 module_param(multi, bool, 0644);
-MODULE_PARM_DESC(multi, "Read whole NAND pages of a request segment into it with one MTD read (default 0: per sector)");
+MODULE_PARM_DESC(multi, "Read whole NAND pages of a request segment into it with one MTD read (default 1: per segment)");
 
 static bool timing;
 module_param(timing, bool, 0644);

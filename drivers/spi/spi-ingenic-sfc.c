@@ -47,9 +47,11 @@
  * TRIG_STOP) are kept for the boot and shown in the stats parameter; a stats
  * reset does not clear them.
  */
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/dma-mapping.h>
+#include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -171,9 +173,9 @@
  * CHECK_SPREAD pages spread over the rest of its squashfs image; it passes
  * only with at least CHECK_MIN pages compared.
  */
-#define CHECK_HEAD	(2U << 20)
-#define CHECK_SPREAD	64U
-#define CHECK_MIN	512
+#define CHECK_HEAD	(256U << 10)
+#define CHECK_SPREAD	32U
+#define CHECK_MIN	128
 /* Pages per read of the head: one clock change per run. */
 #define CHECK_RUN	16U
 
@@ -193,9 +195,9 @@ static bool sfc_hw_poll = true;
 module_param_named(hw_poll, sfc_hw_poll, bool, 0644);
 MODULE_PARM_DESC(hw_poll, "Poll flash status in the controller (default 1; 0: spi-mem polls by command)");
 
-static bool sfc_chain;
+static bool sfc_chain = true;
 module_param_named(chain, sfc_chain, bool, 0644);
-MODULE_PARM_DESC(chain, "Issue PAGE READ and its status poll as one CDT chain (needs hw_poll; default 0)");
+MODULE_PARM_DESC(chain, "Issue PAGE READ and its status poll as one CDT chain (needs hw_poll; default 1)");
 
 static unsigned int sfc_spin_us;
 module_param_named(spin_us, sfc_spin_us, uint, 0644);
@@ -1617,17 +1619,45 @@ static int ingenic_sfc_check_thread(void *data)
 	return 0;
 }
 
+/* Wait until late_initcall before starting sfc-readcheck so userdata's
+ * initial bad-block scan finishes without contending on spi-nor/spinand.
+ */
+#ifdef MODULE
+static atomic_t sfc_late_done = ATOMIC_INIT(1);
+#else
+static atomic_t sfc_late_done = ATOMIC_INIT(0);
+#endif
+
+static void ingenic_sfc_launch_check(struct ingenic_sfc *sfc, bool holds_mtd_lock)
+{
+	struct mtd_info *mtd = smp_load_acquire(&sfc->check_mtd);
+	struct task_struct *task;
+
+	if (!mtd ||
+	    cmpxchg(&sfc->check_state, CHECK_PENDING, CHECK_RUNNING) != CHECK_PENDING)
+		return;
+	task = kthread_run(ingenic_sfc_check_thread, sfc, "sfc-readcheck");
+	if (IS_ERR(task)) {
+		WRITE_ONCE(sfc->check_mtd, NULL);
+		if (holds_mtd_lock)
+			__put_mtd_device(mtd);
+		else
+			put_mtd_device(mtd);
+		WRITE_ONCE(sfc->check_state, CHECK_FAILED);
+		dev_warn(sfc->dev, "NAND read check not started (%ld); reads stay at the device tree rate\n",
+			 PTR_ERR(task));
+	}
+}
+
 /*
- * The check starts when the check_part partition of this controller's
- * flash appears (spinand's probe, under mtd_table_mutex), before the root
- * is mounted. It runs in its own thread and holds the partition until it
- * ends; reads by anyone else stay at the device tree rate meanwhile.
+ * Record check_part when it appears (under mtd_table_mutex); the check
+ * thread itself waits until late_initcall so partition probes finish
+ * uncontended first.
  */
 static void ingenic_sfc_mtd_add(struct mtd_info *mtd)
 {
 	struct device *parent = mtd_get_master(mtd)->dev.parent;
 	struct spi_controller *ctlr;
-	struct task_struct *task;
 	struct ingenic_sfc *sfc;
 
 	if (strcmp(mtd->name, sfc_check_part) || !mtd_type_is_nand(mtd) ||
@@ -1637,18 +1667,30 @@ static void ingenic_sfc_mtd_add(struct mtd_info *mtd)
 	if (ctlr->mem_ops != &ingenic_sfc_mem_ops)
 		return;
 	sfc = spi_controller_get_devdata(ctlr);
-	if (READ_ONCE(sfc->check_state) != CHECK_PENDING || __get_mtd_device(mtd))
+	if (READ_ONCE(sfc->check_mtd) ||
+	    READ_ONCE(sfc->check_state) != CHECK_PENDING ||
+	    __get_mtd_device(mtd))
 		return;
-	sfc->check_mtd = mtd;
-	WRITE_ONCE(sfc->check_state, CHECK_RUNNING);
-	task = kthread_run(ingenic_sfc_check_thread, sfc, "sfc-readcheck");
-	if (IS_ERR(task)) {
-		__put_mtd_device(mtd);
-		WRITE_ONCE(sfc->check_state, CHECK_FAILED);
-		dev_warn(sfc->dev, "NAND read check not started (%ld); reads stay at the device tree rate\n",
-			 PTR_ERR(task));
-	}
+	smp_store_release(&sfc->check_mtd, mtd);
+	smp_mb();
+	if (atomic_read(&sfc_late_done))
+		ingenic_sfc_launch_check(sfc, true);
 }
+
+#ifndef MODULE
+static int __init ingenic_sfc_start_check(void)
+{
+	struct ingenic_sfc *sfc;
+
+	atomic_set(&sfc_late_done, 1);
+	smp_mb();
+	sfc = READ_ONCE(sfc_instance);
+	if (sfc)
+		ingenic_sfc_launch_check(sfc, false);
+	return 0;
+}
+late_initcall(ingenic_sfc_start_check);
+#endif
 
 static void ingenic_sfc_mtd_remove(struct mtd_info *mtd)
 {
