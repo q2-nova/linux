@@ -3124,6 +3124,7 @@ static int cs43130_i2c_probe(struct i2c_client *client)
 	pm_runtime_set_autosuspend_delay(cs43130->dev, 100);
 	pm_runtime_use_autosuspend(cs43130->dev);
 	pm_runtime_set_active(cs43130->dev);
+	pm_runtime_get_noresume(cs43130->dev);
 	pm_runtime_enable(cs43130->dev);
 
 	switch (cs43130->dev_id) {
@@ -3142,7 +3143,7 @@ static int cs43130_i2c_probe(struct i2c_client *client)
 	if (ret < 0) {
 		dev_err(cs43130->dev,
 			"snd_soc_register_component failed with ret = %d\n", ret);
-		goto err;
+		goto err_pm;
 	}
 
 	regmap_update_bits(cs43130->regmap, CS43130_PAD_INT_CFG,
@@ -3150,8 +3151,14 @@ static int cs43130_i2c_probe(struct i2c_client *client)
 	regmap_update_bits(cs43130->regmap, CS43130_PAD_INT_CFG,
 			   CS43130_XSP_3ST_MASK, 0);
 
+	pm_runtime_mark_last_busy(cs43130->dev);
+	pm_runtime_put_autosuspend(cs43130->dev);
+
 	return 0;
 
+err_pm:
+	pm_runtime_disable(cs43130->dev);
+	pm_runtime_put_noidle(cs43130->dev);
 err:
 	cs43130_reset_assert(cs43130);
 err_supplies:

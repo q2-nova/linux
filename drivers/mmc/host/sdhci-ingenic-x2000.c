@@ -8,6 +8,7 @@
  * the boot PLL parent above 400 kHz; keep the SDHCI divider consistent
  * with the actual CGU rate. UHS phase tuning is intentionally not enabled.
  */
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
@@ -19,6 +20,34 @@ struct x2000_msc {
 	struct clk *pll;
 	bool pins_asleep;
 };
+
+static int x2000_msc_enable_internal_clk(struct sdhci_host *host)
+{
+	u16 ctrl;
+	int ret;
+
+	/*
+	 * X2000 MSC CGU dividers require the SDHCI internal clock and v4 PLL
+	 * to run (with SDHCI_CLOCK_CARD_EN still clear) so MSC*CDR BUSY clears
+	 * during clk_set_rate() instead of timing out after 100 ms.
+	 */
+	sdhci_writew(host, SDHCI_CLOCK_INT_EN, SDHCI_CLOCK_CONTROL);
+	ret = read_poll_timeout_atomic(sdhci_readw, ctrl,
+				       ctrl & SDHCI_CLOCK_INT_STABLE,
+				       1, 150000, false,
+				       host, SDHCI_CLOCK_CONTROL);
+	if (ret)
+		return ret;
+	if (host->version >= SDHCI_SPEC_410 && host->v4_mode) {
+		ctrl = SDHCI_CLOCK_INT_EN | SDHCI_CLOCK_PLL_EN;
+		sdhci_writew(host, ctrl, SDHCI_CLOCK_CONTROL);
+		ret = read_poll_timeout_atomic(sdhci_readw, ctrl,
+					       ctrl & SDHCI_CLOCK_INT_STABLE,
+					       1, 150000, false,
+					       host, SDHCI_CLOCK_CONTROL);
+	}
+	return ret;
+}
 
 static void x2000_msc_set_clock(struct sdhci_host *host, unsigned int clock)
 {
@@ -33,12 +62,15 @@ static void x2000_msc_set_clock(struct sdhci_host *host, unsigned int clock)
 
 	clk_disable_unprepare(pltfm->clk);
 	ret = clk_set_parent(pltfm->clk, clock <= 400000 ? msc->ext : msc->pll);
-	if (!ret)
-		ret = clk_set_rate(pltfm->clk, clock);
 	enable_ret = clk_prepare_enable(pltfm->clk);
 	if (!ret)
 		ret = enable_ret;
+	if (!ret)
+		ret = x2000_msc_enable_internal_clk(host);
+	if (!ret)
+		ret = clk_set_rate(pltfm->clk, clock);
 	if (ret) {
+		sdhci_writew(host, 0, SDHCI_CLOCK_CONTROL);
 		dev_err(mmc_dev(host->mmc), "cannot set MSC clock to %u: %d\n", clock, ret);
 		return;
 	}

@@ -579,6 +579,7 @@ static const struct ingenic_cgu_clk_info x2000_cgu_clocks[] = {
 
 	[X2000_CLK_LCD] = {
 		"lcd", CGU_CLK_MUX | CGU_CLK_DIV | CGU_CLK_GATE,
+		.flags = CLK_SET_RATE_UNGATE,
 		.parents = { X2000_CLK_SCLKA, X2000_CLK_MPLL, X2000_CLK_EXCLK, -1 },
 		.mux = { CGU_REG_LPCDR, 30, 2 },
 		.div = { CGU_REG_LPCDR, 0, 1, 8, 29, 28, 27 },
@@ -617,6 +618,7 @@ static const struct ingenic_cgu_clk_info x2000_cgu_clocks[] = {
 
 	[X2000_CLK_PWM] = {
 		"pwm", CGU_CLK_MUX | CGU_CLK_DIV | CGU_CLK_GATE,
+		.flags = CLK_SET_RATE_UNGATE,
 		.parents = { X2000_CLK_SCLKA, X2000_CLK_MPLL, X2000_CLK_EPLL, -1 },
 		.mux = { CGU_REG_PWMCDR, 30, 2 },
 		.div = { CGU_REG_PWMCDR, 0, 1, 4, 29, 28, 27 },
