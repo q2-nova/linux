@@ -31,7 +31,7 @@
  * to fit into space reserved for the exception handler.
  */
 NESTED(except_vec3_generic, 0, sp)
-#if defined(CONFIG_MACH_INGENIC) && defined(CONFIG_32BIT)
+#if defined(CONFIG_MACH_INGENIC) && defined(CONFIG_32BIT) && !defined(CONFIG_INGENIC_X2000_NORMAL_SLEEP)
 	/* Q2 inactive diagnostic:24 words, K0/K1 only; gate zero before PM init. */
 	.set push
 	.set noat

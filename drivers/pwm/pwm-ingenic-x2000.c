@@ -128,13 +128,16 @@ static void x2000_pwm_clk_put(struct x2000_pwm *p, u64 settle_ns)
 {
 	unsigned long flags, settle = nsecs_to_jiffies(settle_ns) + 2;
 	unsigned long at = jiffies + settle;
+	bool gate;
 
 	spin_lock_irqsave(&p->lock, flags);
 	p->users--;
 	if (time_after(at, p->gate_at))
 		p->gate_at = at;
+	gate = !p->running && !p->users;
 	spin_unlock_irqrestore(&p->lock, flags);
-	schedule_delayed_work(&p->gate_work, settle);
+	if (gate)
+		schedule_delayed_work(&p->gate_work, settle);
 }
 
 static void x2000_pwm_set_running(struct x2000_pwm *p, unsigned int n, bool on)

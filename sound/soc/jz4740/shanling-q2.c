@@ -210,7 +210,7 @@ static int q2_audio_probe(struct platform_device *pdev)
 	q2->card.dapm_routes = q2_routes;
 	q2->card.num_dapm_routes = ARRAY_SIZE(q2_routes);
 	snd_soc_card_set_drvdata(&q2->card, q2);
-	platform_set_drvdata(pdev, q2);
+	platform_set_drvdata(pdev, &q2->card);
 	return devm_snd_soc_register_card(dev, &q2->card);
 }
 

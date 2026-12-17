@@ -59,6 +59,7 @@ struct x2000_audio {
 	unsigned int tone_hz;
 
 	struct snd_card *card;
+	struct snd_pcm *pcm;
 	struct snd_pcm_substream *substream;
 	u32 *words;
 	dma_addr_t words_dma;
@@ -512,6 +513,7 @@ static int x2000_audio_probe(struct platform_device *pdev)
 	ret = snd_pcm_new(a->card, "Clicker", 0, 1, 0, &pcm);
 	if (ret)
 		return ret;
+	a->pcm = pcm;
 	pcm->private_data = a;
 	strscpy(pcm->name, "Clicker");
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &x2000_audio_ops);
@@ -521,15 +523,13 @@ static int x2000_audio_probe(struct platform_device *pdev)
 static int x2000_audio_suspend(struct device *dev)
 {
 	struct x2000_audio *a = dev_get_drvdata(dev);
-	struct snd_pcm_substream *ss;
 	int ret;
 
 	WRITE_ONCE(a->suspended, true);
 	cancel_work_sync(&a->tone_work);
-	ss = READ_ONCE(a->substream);
 	snd_power_change_state(a->card, SNDRV_CTL_POWER_D3hot);
-	if (ss)
-		snd_pcm_suspend_all(ss->pcm);
+	if (a->pcm)
+		snd_pcm_suspend_all(a->pcm);
 	hrtimer_cancel(&a->timer);
 	mutex_lock(&a->lock);
 	ret = x2000_pwm_dma_release(a->pwm);

@@ -129,7 +129,7 @@ static int q2_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_dcs_exit_sleep_mode(p->dsi);
 	if (ret)
 		goto disable;
-	msleep(120);
+	usleep_range(120000, 121000);
 	return 0;
 disable:
 	gpiod_set_value_cansleep(p->reset, 1);
@@ -157,12 +157,14 @@ static int q2_unprepare(struct drm_panel *panel)
 	struct q2_panel *p = to_q2(panel);
 	int ret = mipi_dsi_dcs_enter_sleep_mode(p->dsi);
 
+	if (ret)
+		dev_warn(&p->dsi->dev, "enter sleep mode failed: %d\n", ret);
 	msleep(20);
 	gpiod_set_value_cansleep(p->reset, 1);
 	usleep_range(10000, 11000);
 	regulator_disable(p->vdd33);
 	regulator_disable(p->vdd28);
-	return ret;
+	return 0;
 }
 
 static const struct drm_display_mode q2_mode = {

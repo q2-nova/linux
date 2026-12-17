@@ -1644,7 +1644,7 @@ static int cs43130_pdn_mask(struct cs43130_private *cs43130, bool restore)
 		(restore ? cs43130->pdn_original_mask & BIT(0) : 0))
 		ret = -EIO;
 report:
-	dev_info(cs43130->dev,
+	dev_dbg(cs43130->dev,
 		"HP power-down mask: addr=%02x phase=%u saved=%02x/%d value=%02x/%d\n",
 		to_i2c_client(cs43130->dev)->addr, restore ? 1 : 0,
 		cs43130->pdn_original_mask, saved_ret, value, ret);
@@ -1683,7 +1683,7 @@ static int cs43130_hp_shutdown_event(struct snd_soc_dapm_widget *w,
 				return -EIO;
 			state_ret = regmap_read_bypassed(cs43130->regmap,
 				CS43130_PWDN_CTL, &state);
-			dev_info(cs43130->dev,
+			dev_dbg(cs43130->dev,
 				"HP power-down state: addr=%02x phase=%u pdn=%02x/%d status=%02x/%d\n",
 				to_i2c_client(cs43130->dev)->addr, 2U, state, state_ret, 0, -ENODATA);
 			ret = regmap_read_poll_timeout(cs43130->regmap,
@@ -1691,7 +1691,7 @@ static int cs43130_hp_shutdown_event(struct snd_soc_dapm_widget *w,
 			initial = ret;
 			if (ret == -ETIMEDOUT) {
 				observed = ktime_to_us(ktime_get());
-				dev_info(cs43130->dev,
+				dev_dbg(cs43130->dev,
 					"HP power-down boundary: addr=%02x request_us=%lld poll_us=%lld status=%02x\n",
 					address, observed - cs43130->pdn_request_us,
 					observed - started, status);
@@ -1706,7 +1706,7 @@ static int cs43130_hp_shutdown_event(struct snd_soc_dapm_widget *w,
 				CS43130_PWDN_CTL, &pdn);
 			clock_ret = regmap_read_bypassed(cs43130->regmap,
 				CS43130_SYS_CLK_CTL_1, &clock);
-			dev_info(cs43130->dev,
+			dev_dbg(cs43130->dev,
 				"HP power-down observation: addr=%02x initial=%d final=%d request_us=%lld poll_us=%lld status=%02x pdn=%02x/%d clock=%02x/%d\n",
 				address, initial, ret, observed - cs43130->pdn_request_us,
 				observed - started, status, pdn, pdn_ret, clock, clock_ret);
@@ -1781,7 +1781,7 @@ static int cs43130_dac_event(struct snd_soc_dapm_widget *w,
 		if (cs43130->dev_id == CS43131_CHIP_ID && !cs43130->has_irq_line) {
 			state_ret = regmap_read_bypassed(cs43130->regmap,
 				CS43130_PWDN_CTL, &state);
-			dev_info(cs43130->dev,
+			dev_dbg(cs43130->dev,
 				"HP power-down state: addr=%02x phase=%u pdn=%02x/%d status=%02x/%d\n",
 				to_i2c_client(cs43130->dev)->addr, 0U, state, state_ret, 0, -ENODATA);
 		}
@@ -1799,7 +1799,7 @@ static int cs43130_dac_event(struct snd_soc_dapm_widget *w,
 				state_ret = regmap_read_bypassed(cs43130->regmap,
 					CS43130_PWDN_CTL, &state);
 				ret = regmap_read(cs43130->regmap, CS43130_INT_STATUS_1, &status);
-				dev_info(cs43130->dev,
+				dev_dbg(cs43130->dev,
 					"HP power-down state: addr=%02x phase=%u pdn=%02x/%d status=%02x/%d\n",
 					to_i2c_client(cs43130->dev)->addr, 1U, state, state_ret, status, ret);
 			}
@@ -3194,7 +3194,9 @@ static void cs43130_i2c_remove(struct i2c_client *client)
 	cs43130_reset_assert(cs43130);
 
 	pm_runtime_disable(cs43130->dev);
-	regulator_bulk_disable(CS43130_NUM_SUPPLIES, cs43130->supplies);
+	if (!pm_runtime_status_suspended(cs43130->dev))
+		regulator_bulk_disable(CS43130_NUM_SUPPLIES, cs43130->supplies);
+	pm_runtime_set_suspended(cs43130->dev);
 }
 
 static int cs43130_runtime_suspend(struct device *dev)

@@ -194,9 +194,9 @@ static inline int ingenic_pll_check_stable(struct ingenic_cgu *cgu,
 	if (pll_info->stable_bit < 0)
 		return 0;
 
-	return readl_poll_timeout(cgu->base + pll_info->reg, ctl,
-				  ctl & BIT(pll_info->stable_bit),
-				  0, 100 * USEC_PER_MSEC);
+	return readl_poll_timeout_atomic(cgu->base + pll_info->reg, ctl,
+					 ctl & BIT(pll_info->stable_bit),
+					 0, 100 * USEC_PER_MSEC);
 }
 
 static int

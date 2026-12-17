@@ -57,6 +57,7 @@ struct x2000_dpu {
 	bool changed, clock_on, event_vblank, stop_failed;
 	struct drm_pending_vblank_event *event;
 	u32 event_site;
+	int irq;
 };
 
 static struct x2000_dpu *to_dpu(struct drm_device *drm)
@@ -192,14 +193,17 @@ static void x2000_disable(struct drm_crtc *crtc, struct drm_atomic_commit *state
 	u32 val;
 
 	d->stop_failed = false;
-	writel(8, d->regs + DPU_CTRL);
-	if (readl_poll_timeout(d->regs + DPU_STATUS, val, !(val & BIT(0)), 100, 100000)) {
-		drm_warn(&d->drm, "composer stop timed out\n");
-		writel(1, d->regs + DPU_CTRL);
-		d->stop_failed = readl_poll_timeout(d->regs + DPU_STATUS, val,
-						 !(val & BIT(0)), 100, 100000);
+	if (d->clock_on) {
+		writel(8, d->regs + DPU_CTRL);
+		if (readl_poll_timeout(d->regs + DPU_STATUS, val, !(val & BIT(0)), 100, 100000)) {
+			drm_warn(&d->drm, "composer stop timed out\n");
+			writel(1, d->regs + DPU_CTRL);
+			d->stop_failed = readl_poll_timeout(d->regs + DPU_STATUS, val,
+							 !(val & BIT(0)), 100, 100000);
+		}
+		writel(0, d->regs + DPU_IRQ_ENABLE);
+		synchronize_irq(d->irq);
 	}
-	writel(0, d->regs + DPU_IRQ_ENABLE);
 	drm_crtc_vblank_off(crtc);
 	spin_lock_irq(&d->drm.event_lock);
 	if (d->event) {
@@ -359,7 +363,12 @@ static int x2000_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	d->irq = irq;
+	ret = clk_prepare_enable(d->clk);
+	if (ret)
+		return ret;
 	writel(0, d->regs + DPU_IRQ_ENABLE);
+	clk_disable_unprepare(d->clk);
 	ret = devm_request_irq(dev, irq, x2000_irq, 0, dev_name(dev), d);
 	if (ret)
 		return ret;

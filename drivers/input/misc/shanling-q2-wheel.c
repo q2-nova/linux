@@ -156,6 +156,7 @@ static int q2_wheel_probe(struct i2c_client *client)
 	input_set_abs_params(wheel->input, ABS_X, 1, 200, 0, 0);
 	input_set_abs_params(wheel->input, ABS_PRESSURE, 0, 1, 0, 0);
 	input_set_capability(wheel->input, EV_KEY, BTN_TOUCH);
+	i2c_set_clientdata(client, wheel);
 	ret = input_register_device(wheel->input);
 	if (ret)
 		return ret;
@@ -163,14 +164,16 @@ static int q2_wheel_probe(struct i2c_client *client)
 					IRQF_ONESHOT, dev_name(dev), wheel);
 	if (ret)
 		return dev_err_probe(dev, ret, "interrupt request failed\n");
-	i2c_set_clientdata(client, wheel);
 	return 0;
 }
 
 static void q2_wheel_shutdown(struct i2c_client *client)
 {
+	struct q2_wheel *wheel = i2c_get_clientdata(client);
+
 	disable_irq(client->irq);
-	q2_wheel_reset(i2c_get_clientdata(client));
+	if (wheel)
+		q2_wheel_reset(wheel);
 }
 
 static int q2_wheel_suspend(struct device *dev)

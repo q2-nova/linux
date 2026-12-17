@@ -1247,6 +1247,7 @@ build_fast_tlb_refill_handler (u32 **p, struct uasm_label **l,
 #define MIPS64_REFILL_INSNS 32
 
 
+#if !IS_ENABLED(CONFIG_INGENIC_X2000_NORMAL_SLEEP)
 /* Inactive Q2 diagnostic. Only reserved K0/K1; no calls, stack or CP0 writes.
  * The LUI delay slot is safe with the gate off: it never accesses SRAM. */
 static void build_q2_refill_trace(u32 **p,struct uasm_label **l,
@@ -1281,6 +1282,7 @@ static void build_q2_refill_trace(u32 **p,struct uasm_label **l,
  uasm_i_lw(p,GPR_K1,Q2_RT_OFFSET+24,GPR_K0);
  uasm_build_label(l,*p,label_q2_refill_entry_done);
 }
+#endif
 
 static void build_r4000_tlb_refill_handler(void)
 {
@@ -1326,8 +1328,10 @@ static void build_r4000_tlb_refill_handler(void)
 #ifdef CONFIG_64BIT
 		build_get_pmde64(&p, &l, &r, GPR_K0, GPR_K1); /* get pmd in GPR_K1 */
 #else
+#if !IS_ENABLED(CONFIG_INGENIC_X2000_NORMAL_SLEEP)
   if (read_c0_prid()==0x00132000)
    build_q2_refill_trace(&p,&l,&r);
+#endif
 		build_get_pgde32(&p, GPR_K0, GPR_K1); /* get pgd in GPR_K1 */
 #endif
 

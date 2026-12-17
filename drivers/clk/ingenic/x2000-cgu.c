@@ -98,10 +98,12 @@ static void x2000_cgu_calc_m_n_od(const struct ingenic_cgu_pll_info *pll_info,
 		       unsigned long rate, unsigned long parent_rate,
 		       unsigned int *pm, unsigned int *pn, unsigned int *pod)
 {
-	unsigned int m, n, od;
+	unsigned int m = 1, n, od;
 	unsigned int m_max = 1 << pll_info->m_bits;
 	unsigned int n_max = 1 << pll_info->n_bits;
 	unsigned int multiplier = pll_info->rate_multiplier;
+	unsigned long rate_mhz = max(1UL, rate / MHZ);
+	unsigned long parent_mhz = max(1UL, parent_rate / MHZ);
 
 	/*
 	 * The frequency after the input divider must be between 5 and 200 MHz.
@@ -116,15 +118,20 @@ static void x2000_cgu_calc_m_n_od(const struct ingenic_cgu_pll_info *pll_info,
 	 * The frequency of the VCO must be not higher than 4800 MHz.
 	 * The highest divider yields the best resolution.
 	 */
-	od = 4800ul / (rate / MHZ);
+	od = max(1UL, 4800UL / rate_mhz);
 	od = min_t(unsigned int, 1 << __fls(od), pll_info->od_max);
 
 	do {
-		m = (rate / MHZ) * od * n / (multiplier * (parent_rate / MHZ));
+		m = rate_mhz * od * n / (multiplier * parent_mhz);
 
 		if (m >= 1 && m <= m_max)
 			break;
 	} while (--n);
+
+	if (!n) {
+		n = 1;
+		m = clamp(m, 1U, m_max);
+	}
 
 	*pm = m;
 	*pn = n;
@@ -259,8 +266,11 @@ static const struct clk_ops x2000_l2_ops = {
 static int x2000_usb_phy_enable(struct clk_hw *hw)
 {
 	void __iomem *reg_opcr	= cgu->base + CGU_REG_OPCR;
+	unsigned long flags;
 
+	spin_lock_irqsave(&cgu->lock, flags);
 	writel((readl(reg_opcr) | OPCR_SPENDN) & ~OPCR_GATE_USBPHYCLK, reg_opcr);
+	spin_unlock_irqrestore(&cgu->lock, flags);
 
 	return 0;
 }
@@ -268,8 +278,11 @@ static int x2000_usb_phy_enable(struct clk_hw *hw)
 static void x2000_usb_phy_disable(struct clk_hw *hw)
 {
 	void __iomem *reg_opcr	= cgu->base + CGU_REG_OPCR;
+	unsigned long flags;
 
+	spin_lock_irqsave(&cgu->lock, flags);
 	writel((readl(reg_opcr) & ~OPCR_SPENDN) | OPCR_GATE_USBPHYCLK, reg_opcr);
+	spin_unlock_irqrestore(&cgu->lock, flags);
 }
 
 static int x2000_usb_phy_is_enabled(struct clk_hw *hw)
@@ -565,8 +578,8 @@ static const struct ingenic_cgu_clk_info x2000_cgu_clocks[] = {
 	[X2000_CLK_RSA] = {
 		"rsa", CGU_CLK_MUX | CGU_CLK_DIV | CGU_CLK_GATE,
 		.parents = { X2000_CLK_SCLKA, X2000_CLK_MPLL, X2000_CLK_EXCLK, -1 },
-		.mux = { CGU_REG_LPCDR, 30, 2 },
-		.div = { CGU_REG_LPCDR, 0, 1, 4, 29, 28, 27 },
+		.mux = { CGU_REG_RSACDR, 30, 2 },
+		.div = { CGU_REG_RSACDR, 0, 1, 4, 29, 28, 27 },
 		.gate = { CGU_REG_CLKGR0, 25 },
 	},
 

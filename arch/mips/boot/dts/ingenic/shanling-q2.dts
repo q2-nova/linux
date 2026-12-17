@@ -602,7 +602,7 @@
 /* Q2 INSTALL PROFILE */
 &pinctrl { install_clk32k: install-clk32k { function = "clk32k"; groups = "clk32k"; }; };
 &msc1 { pinctrl-0 = <&msc1_pins &install_clk32k>; };
-/ { chosen { bootargs = "console=ttyS3,115200 clk_ignore_unused panic=10 q2.hardware=1 q2.installed=1"; }; };
+/ { chosen { bootargs = "console=ttyS3,115200 quiet clk_ignore_unused panic=10 q2.hardware=1 q2.installed=1"; }; };
 &sfc { status = "okay"; flash@0 {
     /delete-node/ partitions;
     partitions {

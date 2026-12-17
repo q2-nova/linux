@@ -19,6 +19,7 @@ struct x2000_msc {
 	struct clk *ext;
 	struct clk *pll;
 	bool pins_asleep;
+	bool clk_enabled;
 };
 
 static int x2000_msc_enable_internal_clk(struct sdhci_host *host)
@@ -60,9 +61,14 @@ static void x2000_msc_set_clock(struct sdhci_host *host, unsigned int clock)
 	if (!clock)
 		return;
 
-	clk_disable_unprepare(pltfm->clk);
+	if (msc->clk_enabled) {
+		clk_disable_unprepare(pltfm->clk);
+		msc->clk_enabled = false;
+	}
 	ret = clk_set_parent(pltfm->clk, clock <= 400000 ? msc->ext : msc->pll);
 	enable_ret = clk_prepare_enable(pltfm->clk);
+	if (!enable_ret)
+		msc->clk_enabled = true;
 	if (!ret)
 		ret = enable_ret;
 	if (!ret)
@@ -95,6 +101,18 @@ static const struct sdhci_pltfm_data x2000_msc_data = {
 		  SDHCI_QUIRK_32BIT_DMA_ADDR | SDHCI_QUIRK_32BIT_DMA_SIZE,
 };
 
+static void x2000_msc_clk_disable(void *data)
+{
+	struct sdhci_host *host = data;
+	struct sdhci_pltfm_host *pltfm = sdhci_priv(host);
+	struct x2000_msc *msc = sdhci_pltfm_priv(pltfm);
+
+	if (msc->clk_enabled) {
+		clk_disable_unprepare(pltfm->clk);
+		msc->clk_enabled = false;
+	}
+}
+
 static int x2000_msc_probe(struct platform_device *pdev)
 {
 	struct sdhci_pltfm_host *pltfm;
@@ -111,9 +129,16 @@ static int x2000_msc_probe(struct platform_device *pdev)
 	msc->ext = devm_clk_get_enabled(&pdev->dev, "ext");
 	if (IS_ERR(msc->ext))
 		return dev_err_probe(&pdev->dev, PTR_ERR(msc->ext), "EXCLK unavailable\n");
-	pltfm->clk = devm_clk_get_enabled(&pdev->dev, "sdhci");
+	pltfm->clk = devm_clk_get(&pdev->dev, "sdhci");
 	if (IS_ERR(pltfm->clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(pltfm->clk), "MSC clock unavailable\n");
+	ret = clk_prepare_enable(pltfm->clk);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "MSC clock enable failed\n");
+	msc->clk_enabled = true;
+	ret = devm_add_action_or_reset(&pdev->dev, x2000_msc_clk_disable, host);
+	if (ret)
+		return ret;
 	msc->pll = clk_get_parent(pltfm->clk);
 	if (!msc->pll)
 		return -EINVAL;
@@ -141,6 +166,7 @@ static int x2000_msc_suspend(struct device *dev)
 	ret = sdhci_pltfm_suspend(dev);
 	if (ret)
 		return ret;
+	msc->clk_enabled = false;
 	/* A powered SDIO wake device must keep its active bus pins. Devices
 	 * without a sleep state retain their current setup through the helper.
 	 */
@@ -155,8 +181,11 @@ static int x2000_msc_suspend(struct device *dev)
 	 * Restore the complete active state before enabling the controller.
 	 */
 	undo = pinctrl_pm_select_default_state(dev);
-	if (!undo)
+	if (!undo) {
 		undo = sdhci_pltfm_resume(dev);
+		if (!undo)
+			msc->clk_enabled = true;
+	}
 	if (undo)
 		dev_err(dev, "MSC suspend rollback failed: %d\n", undo);
 	return ret;
@@ -182,12 +211,32 @@ static int x2000_msc_resume(struct device *dev)
 		}
 		return ret;
 	}
+	msc->clk_enabled = true;
 	msc->pins_asleep = false;
 	return 0;
 }
 #endif
 static DEFINE_SIMPLE_DEV_PM_OPS(x2000_msc_pm_ops,
 			      x2000_msc_suspend, x2000_msc_resume);
+
+static void x2000_msc_shutdown(struct platform_device *pdev)
+{
+	struct sdhci_host *host = platform_get_drvdata(pdev);
+	struct sdhci_pltfm_host *pltfm;
+	struct x2000_msc *msc;
+
+	if (!host)
+		return;
+	pltfm = sdhci_priv(host);
+	msc = sdhci_pltfm_priv(pltfm);
+	if (msc->clk_enabled) {
+		sdhci_writew(host, 0, SDHCI_CLOCK_CONTROL);
+		clk_disable_unprepare(pltfm->clk);
+		msc->clk_enabled = false;
+	}
+	if (msc->pll)
+		clk_set_parent(pltfm->clk, msc->pll);
+}
 
 static const struct of_device_id x2000_msc_match[] = {
 	{ .compatible = "ingenic,x2000-sdhci" },
@@ -198,6 +247,7 @@ MODULE_DEVICE_TABLE(of, x2000_msc_match);
 static struct platform_driver x2000_msc_driver = {
 	.probe = x2000_msc_probe,
 	.remove = sdhci_pltfm_remove,
+	.shutdown = x2000_msc_shutdown,
 	.driver = {
 		.name = "sdhci-ingenic-x2000",
 		.of_match_table = x2000_msc_match,

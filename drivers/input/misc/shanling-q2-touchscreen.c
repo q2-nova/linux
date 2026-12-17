@@ -361,6 +361,17 @@ static int q2_touch_probe(struct i2c_client *client)
 	return input_register_device(input);
 }
 
+static void q2_touch_shutdown(struct i2c_client *client)
+{
+	struct q2_touchscreen *touch = i2c_get_clientdata(client);
+
+	if (!touch)
+		return;
+	mutex_lock(&touch->mutex);
+	q2_touch_stop(touch);
+	mutex_unlock(&touch->mutex);
+}
+
 static const struct of_device_id q2_touch_of_match[] = {
 	{ .compatible = "shanling,q2-touchscreen" },
 	{ }
@@ -375,6 +386,7 @@ static struct i2c_driver q2_touch_driver = {
 		.pm = pm_sleep_ptr(&q2_touch_pm),
 	},
 	.probe = q2_touch_probe,
+	.shutdown = q2_touch_shutdown,
 };
 module_i2c_driver(q2_touch_driver);
 

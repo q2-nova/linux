@@ -816,8 +816,6 @@ static int x2000_audio_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	hrtimer_setup(&audio->timer, x2000_poll, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	debug = debugfs_create_dir("x2000-audio", NULL);
-	if (audio->diag && IS_ERR_OR_NULL(debug))
-		return debug ? PTR_ERR(debug) : -ENOMEM;
 	if (!IS_ERR_OR_NULL(debug)) {
 		debugfs_create_u32("poll_ns", 0444, debug, &audio->poll_ns);
 		debugfs_create_u32("poll_count", 0444, debug, &audio->poll_count);
@@ -829,22 +827,15 @@ static int x2000_audio_probe(struct platform_device *pdev)
 		debugfs_create_u64("copy_verify_bytes", 0444, debug, &audio->copy_verify_bytes);
 		debugfs_create_u64("copy_verify_mismatch", 0444, debug, &audio->copy_verify_mismatch);
 		debugfs_create_u32("xrun_prepares", 0444, debug, &audio->xrun_prepares);
+		debugfs_create_bool("pointer_observer_enabled", 0444, debug,
+			&audio->diag_enabled);
+		debugfs_create_file("pointer_observer", 0400,
+			debug, audio, &x2000_diag_fops);
+		debugfs_create_file("pointer_observer_control", 0200,
+			debug, audio, &x2000_diag_control_fops);
 		ret = devm_add_action_or_reset(dev, x2000_debug_remove, debug);
 		if (ret)
 			return ret;
-	}
-	debugfs_create_bool("pointer_observer_enabled", 0444, debug,
-		&audio->diag_enabled);
-	{
-		struct dentry *f = debugfs_create_file("pointer_observer", 0400,
-			debug, audio, &x2000_diag_fops);
-
-		if (IS_ERR_OR_NULL(f))
-			return f ? PTR_ERR(f) : -ENOMEM;
-		f = debugfs_create_file("pointer_observer_control", 0200,
-			debug, audio, &x2000_diag_control_fops);
-		if (IS_ERR_OR_NULL(f))
-			return f ? PTR_ERR(f) : -ENOMEM;
 	}
 	platform_set_drvdata(pdev, audio);
 	return devm_snd_soc_register_component(dev, &x2000_component, &x2000_dai, 1);

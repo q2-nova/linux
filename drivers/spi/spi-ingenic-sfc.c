@@ -601,7 +601,7 @@ static void ingenic_sfc_fallback(struct ingenic_sfc *sfc, const char *what,
 static int ingenic_sfc_clock(struct ingenic_sfc *sfc, enum ingenic_sfc_rate fast)
 {
 	unsigned int freq = sfc->safe_hz, delay = 0;
-	unsigned long rate;
+	unsigned long rate, flags;
 	int ret;
 
 	if (fast == RATE_BENCH) {
@@ -628,9 +628,9 @@ static int ingenic_sfc_clock(struct ingenic_sfc *sfc, enum ingenic_sfc_rate fast
 			return -EINVAL;
 		sfc->freq = freq;
 		sfc->actual_hz = rate / 4;
-		spin_lock(&sfc->stats_lock);
+		spin_lock_irqsave(&sfc->stats_lock, flags);
 		sfc->stats.clock_changes++;
-		spin_unlock(&sfc->stats_lock);
+		spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	}
 	if (fast)
 		sfc->fast_hz = sfc->actual_hz;
@@ -794,9 +794,10 @@ static void ingenic_sfc_account(struct ingenic_sfc *sfc,
 				u32 clocks, bool fast, int ret)
 {
 	struct ingenic_sfc_class_stats *c = &sfc->stats.c[cls];
+	unsigned long flags;
 	u64 t3 = t0 ? local_clock() : 0;
 
-	spin_lock(&sfc->stats_lock);
+	spin_lock_irqsave(&sfc->stats_lock, flags);
 	c->n++;
 	c->fast += fast;
 	c->spun += sfc->spun;
@@ -814,7 +815,7 @@ static void ingenic_sfc_account(struct ingenic_sfc *sfc,
 			c->wire += div_u64((u64)clocks * NSEC_PER_SEC,
 					   sfc->actual_hz);
 	}
-	spin_unlock(&sfc->stats_lock);
+	spin_unlock_irqrestore(&sfc->stats_lock, flags);
 }
 
 static bool ingenic_sfc_use_dma(struct ingenic_sfc *sfc,
@@ -901,6 +902,7 @@ static void ingenic_sfc_copy_uc(struct ingenic_sfc *sfc, u8 *dst,
 #ifdef CONFIG_MIPS
 	const u8 *src = (const u8 *)CKSEG1ADDR(__pa(sfc->bounce));
 	unsigned int done = 0, msa = 0, word;
+	unsigned long flags;
 
 #ifdef CONFIG_CPU_HAS_MSA
 	if (len >= 64 && IS_ALIGNED((unsigned long)dst, 16) &&
@@ -922,11 +924,11 @@ static void ingenic_sfc_copy_uc(struct ingenic_sfc *sfc, u8 *dst,
 	word = done - msa;
 	for (; done < len; done++)
 		dst[done] = READ_ONCE(*(const volatile u8 *)(src + done));
-	spin_lock(&sfc->stats_lock);
+	spin_lock_irqsave(&sfc->stats_lock, flags);
 	sfc->stats.uc_msa += msa;
 	sfc->stats.uc_word += word;
 	sfc->stats.uc_byte += len - msa - word;
-	spin_unlock(&sfc->stats_lock);
+	spin_unlock_irqrestore(&sfc->stats_lock, flags);
 #endif
 }
 
@@ -947,6 +949,7 @@ static int ingenic_sfc_do_op(struct ingenic_sfc *sfc,
 	void *target = NULL;
 	size_t mapped = 0;
 	enum ingenic_sfc_rate fast = RATE_SAFE;
+	unsigned long flags;
 	bool uc = false;
 	int ret;
 
@@ -988,9 +991,9 @@ static int ingenic_sfc_do_op(struct ingenic_sfc *sfc,
 			index |= IDX_WRITE;
 	}
 	if (len && ingenic_sfc_use_dma(sfc, op) && ingenic_sfc_below_dma_min(op)) {
-		spin_lock(&sfc->stats_lock);
+		spin_lock_irqsave(&sfc->stats_lock, flags);
 		sfc->stats.path_pio_min++;
-		spin_unlock(&sfc->stats_lock);
+		spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	} else if (len && ingenic_sfc_use_dma(sfc, op)) {
 		if (ingenic_sfc_direct(sfc, op)) {
 			target = op->data.buf.in;
@@ -1006,20 +1009,29 @@ static int ingenic_sfc_do_op(struct ingenic_sfc *sfc,
 			if (out)
 				memcpy(sfc->bounce, op->data.buf.out, len);
 		}
-		addr = dma_map_single(sfc->dev, target, mapped, dir);
-		if (dma_mapping_error(sfc->dev, addr))
-			addr = DMA_MAPPING_ERROR;
-		/* decided once per operation: the unmap and the copy agree */
-		uc = !out && target == sfc->bounce && READ_ONCE(sfc_uc_bounce) &&
-		     ingenic_sfc_uc_ok(sfc, addr);
+		if (!out && target == sfc->bounce && READ_ONCE(sfc_uc_bounce)) {
+			addr = dma_map_single_attrs(sfc->dev, target, mapped, dir,
+						    DMA_ATTR_SKIP_CPU_SYNC);
+			if (dma_mapping_error(sfc->dev, addr)) {
+				addr = DMA_MAPPING_ERROR;
+			} else if (ingenic_sfc_uc_ok(sfc, addr)) {
+				uc = true;
+			} else {
+				dma_sync_single_for_device(sfc->dev, addr, mapped, dir);
+			}
+		} else {
+			addr = dma_map_single(sfc->dev, target, mapped, dir);
+			if (dma_mapping_error(sfc->dev, addr))
+				addr = DMA_MAPPING_ERROR;
+		}
 	}
 	if (len) {
-		spin_lock(&sfc->stats_lock);
+		spin_lock_irqsave(&sfc->stats_lock, flags);
 		if (addr != DMA_MAPPING_ERROR)
 			sfc->stats.path_dma++;
 		else
 			sfc->stats.path_pio++;
-		spin_unlock(&sfc->stats_lock);
+		spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	}
 	if (addr != DMA_MAPPING_ERROR) {
 		sfc->desc->next = 0;
@@ -1062,15 +1074,15 @@ static int ingenic_sfc_do_op(struct ingenic_sfc *sfc,
 			dma_unmap_single(sfc->dev, addr, mapped, dir);
 			if (!ret && !out && target == sfc->bounce) {
 				memcpy(op->data.buf.in, sfc->bounce, len);
-				spin_lock(&sfc->stats_lock);
+				spin_lock_irqsave(&sfc->stats_lock, flags);
 				sfc->stats.bounce_cached += len;
-				spin_unlock(&sfc->stats_lock);
+				spin_unlock_irqrestore(&sfc->stats_lock, flags);
 			}
 		}
 		if (target != sfc->bounce) {
-			spin_lock(&sfc->stats_lock);
+			spin_lock_irqsave(&sfc->stats_lock, flags);
 			sfc->stats.direct++;
-			spin_unlock(&sfc->stats_lock);
+			spin_unlock_irqrestore(&sfc->stats_lock, flags);
 		}
 	}
  account:
@@ -1085,13 +1097,14 @@ static int ingenic_sfc_flush(struct ingenic_sfc *sfc)
 					  SPI_MEM_OP_ADDR(3, sfc->deferred_row, 1),
 					  SPI_MEM_OP_NO_DUMMY,
 					  SPI_MEM_OP_NO_DATA);
+	unsigned long flags;
 
 	if (!sfc->deferred)
 		return 0;
 	sfc->deferred = false;
-	spin_lock(&sfc->stats_lock);
+	spin_lock_irqsave(&sfc->stats_lock, flags);
 	sfc->stats.flushes++;
-	spin_unlock(&sfc->stats_lock);
+	spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	return ingenic_sfc_do_op(sfc, &op, sfc->window != RATE_SAFE, NULL);
 }
 
@@ -1327,18 +1340,18 @@ static int ingenic_sfc_stats_get(char *buf, const struct kernel_param *kp)
 {
 	struct ingenic_sfc *sfc = READ_ONCE(sfc_instance);
 	struct ingenic_sfc_stats s;
-	unsigned long hz, fast_hz;
+	unsigned long hz, fast_hz, flags;
 	unsigned int safe;
 	int len, i;
 
 	if (!sfc)
 		return scnprintf(buf, PAGE_SIZE, "absent\n");
-	spin_lock_irq(&sfc->stats_lock);
+	spin_lock_irqsave(&sfc->stats_lock, flags);
 	s = sfc->stats;
 	hz = sfc->actual_hz;
 	fast_hz = sfc->fast_hz;
 	safe = sfc->safe_hz;
-	spin_unlock_irq(&sfc->stats_lock);
+	spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	len = scnprintf(buf, PAGE_SIZE,
 			"clock hz=%lu fast_hz=%lu safe_hz=%u changes=%u timeouts=%d flushes=%u direct=%u\n",
 			hz, fast_hz, safe, s.clock_changes,
@@ -1376,12 +1389,13 @@ static int ingenic_sfc_stats_get(char *buf, const struct kernel_param *kp)
 static int ingenic_sfc_stats_set(const char *val, const struct kernel_param *kp)
 {
 	struct ingenic_sfc *sfc = READ_ONCE(sfc_instance);
+	unsigned long flags;
 
 	if (!sfc)
 		return -ENODEV;
-	spin_lock_irq(&sfc->stats_lock);
+	spin_lock_irqsave(&sfc->stats_lock, flags);
 	memset(&sfc->stats, 0, sizeof(sfc->stats));
-	spin_unlock_irq(&sfc->stats_lock);
+	spin_unlock_irqrestore(&sfc->stats_lock, flags);
 	return 0;
 }
 
@@ -1534,18 +1548,12 @@ static int ingenic_sfc_check(struct ingenic_sfc *sfc, struct mtd_info *mtd)
 		used = min_t(u64, used, DIV_ROUND_UP_ULL(bytes, mtd->writesize));
 	}
 	head = min(used, CHECK_HEAD / mtd->writesize);
-	for (;;) {
-		unsigned int n = 1, i;
+	while (page < head) {
+		unsigned int n = min3(CHECK_RUN, head - page, ppb - page % ppb);
+		unsigned int i;
 		loff_t offset;
 		int ret;
 
-		if (page < head) {
-			n = min3(CHECK_RUN, head - page, ppb - page % ppb);
-		} else {
-			if (used <= head || k == CHECK_SPREAD)
-				break;
-			page = head + div_u64((u64)k++ * (used - head), CHECK_SPREAD);
-		}
 		if (!ingenic_sfc_check_good(mtd, &m, page / ppb))
 			break;
 		offset = (loff_t)m.good[page / ppb] * mtd->erasesize +
@@ -1563,7 +1571,7 @@ static int ingenic_sfc_check(struct ingenic_sfc *sfc, struct mtd_info *mtd)
 		}
 		if (ret) {
 			sfc->check_errors++;
-			break;
+			goto out;
 		}
 		sfc->check_pages += n;
 		for (i = 0; i < n; i++)
@@ -1571,6 +1579,63 @@ static int ingenic_sfc_check(struct ingenic_sfc *sfc, struct mtd_info *mtd)
 				   mtd->writesize))
 				sfc->check_mismatches++;
 		cond_resched();
+	}
+	while (used > head && k < CHECK_SPREAD) {
+		loff_t offsets[CHECK_RUN];
+		bool ok[CHECK_RUN];
+		bool stop = false;
+		unsigned int batch = 0, i;
+
+		while (batch < CHECK_RUN && k < CHECK_SPREAD) {
+			unsigned int sp = head + div_u64((u64)k++ * (used - head),
+							 CHECK_SPREAD);
+
+			if (!ingenic_sfc_check_good(mtd, &m, sp / ppb)) {
+				stop = true;
+				break;
+			}
+			offsets[batch++] = (loff_t)m.good[sp / ppb] * mtd->erasesize +
+					   (loff_t)(sp % ppb) * mtd->writesize;
+		}
+		for (i = 0; i < batch; i++) {
+			if (ingenic_sfc_check_read(sfc, mtd, offsets[i],
+						   mtd->writesize,
+						   a + i * mtd->writesize, false)) {
+				ok[i] = false;
+				sfc->check_skipped++;
+			} else {
+				ok[i] = true;
+			}
+		}
+		for (i = 0; i < batch; i++) {
+			int ret;
+
+			if (!ok[i])
+				continue;
+			ret = ingenic_sfc_check_read(sfc, mtd, offsets[i],
+						     mtd->writesize,
+						     b + i * mtd->writesize, true);
+			if (ret == -ESHUTDOWN) {
+				ok[i] = false;
+				sfc->check_skipped++;
+				continue;
+			}
+			if (ret) {
+				sfc->check_errors++;
+				goto out;
+			}
+		}
+		for (i = 0; i < batch; i++) {
+			if (!ok[i])
+				continue;
+			sfc->check_pages++;
+			if (memcmp(a + i * mtd->writesize, b + i * mtd->writesize,
+				   mtd->writesize))
+				sfc->check_mismatches++;
+		}
+		cond_resched();
+		if (stop)
+			break;
 	}
 	if (!sfc->check_errors && !sfc->check_mismatches &&
 	    sfc->check_pages >= CHECK_MIN)
@@ -1733,6 +1798,16 @@ static int ingenic_sfc_probe(struct platform_device *pdev)
 						  get_order(MAX_DATA));
 	if (!sfc->bounce)
 		return -ENOMEM;
+	/* Flush any dirty cache lines in the bounce pages once at probe so
+	 * subsequent DMA_FROM_DEVICE uc_bounce skips cache maintenance safely.
+	 */
+	{
+		dma_addr_t b = dma_map_single(dev, sfc->bounce, MAX_DATA,
+					      DMA_TO_DEVICE);
+
+		if (!dma_mapping_error(dev, b))
+			dma_unmap_single(dev, b, MAX_DATA, DMA_TO_DEVICE);
+	}
 	sfc->desc = dmam_alloc_coherent(dev, sizeof(*sfc->desc), &sfc->desc_dma,
 					GFP_KERNEL);
 	if (!sfc->desc)
@@ -1779,6 +1854,16 @@ static int ingenic_sfc_suspend(struct device *dev)
 	ret = spi_controller_suspend(ctlr);
 	if (ret) {
 		/* Core marks suspended even when stopping its queue fails. */
+		spi_controller_resume(ctlr);
+		return ret;
+	}
+	mutex_lock(&ctlr->bus_lock_mutex);
+	mutex_lock(&ctlr->io_mutex);
+	ret = ingenic_sfc_flush(sfc);
+	sfc->window = RATE_SAFE;
+	mutex_unlock(&ctlr->io_mutex);
+	mutex_unlock(&ctlr->bus_lock_mutex);
+	if (ret) {
 		spi_controller_resume(ctlr);
 		return ret;
 	}
