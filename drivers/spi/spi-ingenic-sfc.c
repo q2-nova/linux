@@ -199,9 +199,9 @@ static bool sfc_chain = true;
 module_param_named(chain, sfc_chain, bool, 0644);
 MODULE_PARM_DESC(chain, "Issue PAGE READ and its status poll as one CDT chain (needs hw_poll; default 1)");
 
-static unsigned int sfc_spin_us;
+static unsigned int sfc_spin_us = 60;
 module_param_named(spin_us, sfc_spin_us, uint, 0644);
-MODULE_PARM_DESC(spin_us, "Busy-wait up to this many microseconds before sleeping on the interrupt (default 0)");
+MODULE_PARM_DESC(spin_us, "Busy-wait up to this many microseconds before sleeping on the interrupt (default 60)");
 
 static bool sfc_dma_direct;
 static int sfc_dma_direct_set(const char *val, const struct kernel_param *kp);

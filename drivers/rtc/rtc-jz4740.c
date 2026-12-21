@@ -76,12 +76,15 @@ static inline uint32_t jz4740_rtc_reg_read(struct jz4740_rtc *rtc, size_t reg)
 	return readl(rtc->base + reg);
 }
 
+#define JZ_RTC_WRITE_TIMEOUT_US	100000
+
 static int jz4740_rtc_wait_write_ready(struct jz4740_rtc *rtc)
 {
 	uint32_t ctrl;
 
-	return readl_poll_timeout(rtc->base + JZ_REG_RTC_CTRL, ctrl,
-				  ctrl & JZ_RTC_CTRL_WRDY, 0, 1000);
+	return readl_poll_timeout_atomic(rtc->base + JZ_REG_RTC_CTRL, ctrl,
+					 ctrl & JZ_RTC_CTRL_WRDY, 50,
+					 JZ_RTC_WRITE_TIMEOUT_US);
 }
 
 static inline int jz4780_rtc_enable_write(struct jz4740_rtc *rtc)
@@ -95,8 +98,9 @@ static inline int jz4780_rtc_enable_write(struct jz4740_rtc *rtc)
 
 	writel(JZ_RTC_WENR_MAGIC, rtc->base + JZ_REG_RTC_WENR);
 
-	return readl_poll_timeout(rtc->base + JZ_REG_RTC_WENR, ctrl,
-				  ctrl & JZ_RTC_WENR_WEN, 0, 1000);
+	return readl_poll_timeout_atomic(rtc->base + JZ_REG_RTC_WENR, ctrl,
+					 ctrl & JZ_RTC_WENR_WEN, 50,
+					 JZ_RTC_WRITE_TIMEOUT_US);
 }
 
 static inline int jz4740_rtc_reg_write(struct jz4740_rtc *rtc, size_t reg,
@@ -108,8 +112,10 @@ static inline int jz4740_rtc_reg_write(struct jz4740_rtc *rtc, size_t reg,
 		ret = jz4780_rtc_enable_write(rtc);
 	if (ret == 0)
 		ret = jz4740_rtc_wait_write_ready(rtc);
-	if (ret == 0)
+	if (ret == 0) {
 		writel(val, rtc->base + reg);
+		ret = jz4740_rtc_wait_write_ready(rtc);
+	}
 
 	return ret;
 }
@@ -402,7 +408,8 @@ static int jz4740_rtc_probe(struct platform_device *pdev)
 		jz4740_rtc_set_wakeup_params(rtc, np, rate);
 
 	/* Each 1 Hz pulse should happen after (rate) ticks */
-	jz4740_rtc_reg_write(rtc, JZ_REG_RTC_REGULATOR, rate - 1);
+	if (jz4740_rtc_reg_read(rtc, JZ_REG_RTC_REGULATOR) != rate - 1)
+		jz4740_rtc_reg_write(rtc, JZ_REG_RTC_REGULATOR, rate - 1);
 
 	ret = devm_rtc_register_device(rtc->rtc);
 	if (ret)

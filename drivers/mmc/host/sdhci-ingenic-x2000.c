@@ -160,13 +160,20 @@ static int x2000_msc_probe(struct platform_device *pdev)
 static int x2000_msc_suspend(struct device *dev)
 {
 	struct sdhci_host *host = dev_get_drvdata(dev);
-	struct x2000_msc *msc = sdhci_pltfm_priv(sdhci_priv(host));
+	struct sdhci_pltfm_host *pltfm = sdhci_priv(host);
+	struct x2000_msc *msc = sdhci_pltfm_priv(pltfm);
 	int ret, undo;
 
-	ret = sdhci_pltfm_suspend(dev);
+	if (host->tuning_mode != SDHCI_TUNING_MODE_3)
+		mmc_retune_needed(host->mmc);
+
+	ret = sdhci_suspend_host(host);
 	if (ret)
 		return ret;
-	msc->clk_enabled = false;
+	if (msc->clk_enabled) {
+		clk_disable_unprepare(pltfm->clk);
+		msc->clk_enabled = false;
+	}
 	/* A powered SDIO wake device must keep its active bus pins. Devices
 	 * without a sleep state retain their current setup through the helper.
 	 */
@@ -182,9 +189,18 @@ static int x2000_msc_suspend(struct device *dev)
 	 */
 	undo = pinctrl_pm_select_default_state(dev);
 	if (!undo) {
-		undo = sdhci_pltfm_resume(dev);
-		if (!undo)
-			msc->clk_enabled = true;
+		if (!msc->clk_enabled) {
+			undo = clk_prepare_enable(pltfm->clk);
+			if (!undo)
+				msc->clk_enabled = true;
+		}
+		if (!undo) {
+			undo = sdhci_resume_host(host);
+			if (undo && msc->clk_enabled) {
+				clk_disable_unprepare(pltfm->clk);
+				msc->clk_enabled = false;
+			}
+		}
 	}
 	if (undo)
 		dev_err(dev, "MSC suspend rollback failed: %d\n", undo);
@@ -194,7 +210,8 @@ static int x2000_msc_suspend(struct device *dev)
 static int x2000_msc_resume(struct device *dev)
 {
 	struct sdhci_host *host = dev_get_drvdata(dev);
-	struct x2000_msc *msc = sdhci_pltfm_priv(sdhci_priv(host));
+	struct sdhci_pltfm_host *pltfm = sdhci_priv(host);
+	struct x2000_msc *msc = sdhci_pltfm_priv(pltfm);
 	int ret, undo;
 
 	if (msc->pins_asleep) {
@@ -202,8 +219,19 @@ static int x2000_msc_resume(struct device *dev)
 		if (ret)
 			return ret;
 	}
-	ret = sdhci_pltfm_resume(dev);
+	if (!msc->clk_enabled) {
+		ret = clk_prepare_enable(pltfm->clk);
+		if (ret)
+			goto err_pins;
+		msc->clk_enabled = true;
+	}
+	ret = sdhci_resume_host(host);
 	if (ret) {
+		if (msc->clk_enabled) {
+			clk_disable_unprepare(pltfm->clk);
+			msc->clk_enabled = false;
+		}
+err_pins:
 		if (msc->pins_asleep) {
 			undo = pinctrl_pm_select_sleep_state(dev);
 			if (undo)
@@ -211,7 +239,6 @@ static int x2000_msc_resume(struct device *dev)
 		}
 		return ret;
 	}
-	msc->clk_enabled = true;
 	msc->pins_asleep = false;
 	return 0;
 }

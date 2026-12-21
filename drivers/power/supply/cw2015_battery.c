@@ -450,7 +450,9 @@ static void cw_bat_work(struct work_struct *work)
 
 	queue_delayed_work(cw_bat->battery_workqueue,
 			   &cw_bat->battery_delay_work,
-			   msecs_to_jiffies(cw_bat->poll_interval_ms));
+			   msecs_to_jiffies(cw_bat->read_errors ?
+				min_t(u32, cw_bat->poll_interval_ms, 500) :
+				cw_bat->poll_interval_ms));
 }
 
 static bool cw_battery_valid_time_to_empty(struct cw_battery *cw_bat)
