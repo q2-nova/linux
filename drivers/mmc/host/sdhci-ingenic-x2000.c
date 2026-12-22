@@ -153,6 +153,11 @@ static int x2000_msc_probe(struct platform_device *pdev)
 	/* Stock enables v4 mode on both MSC1 and MSC2 before adding the host. */
 	sdhci_enable_v4_mode(host);
 
+	/* Defer initial card/SDIO power-up (notably MSC1's 100 ms wlan_en delay)
+	 * from synchronous probe() to the async mmc_rescan workqueue so
+	 * wait_for_device_probe() does not stall /init. */
+	host->mmc->caps2 |= MMC_CAP2_NO_PRESCAN_POWERUP;
+
 	return sdhci_add_host(host);
 }
 
@@ -279,6 +284,7 @@ static struct platform_driver x2000_msc_driver = {
 		.name = "sdhci-ingenic-x2000",
 		.of_match_table = x2000_msc_match,
 		.pm = pm_sleep_ptr(&x2000_msc_pm_ops),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_platform_driver(x2000_msc_driver);

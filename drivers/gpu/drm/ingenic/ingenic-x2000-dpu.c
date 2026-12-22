@@ -3,17 +3,22 @@
  * Two DMA descriptor sets: never overwrite the set currently scanning out.
  * FRM_CFG_ADDR queues the next set; FRM_CHAIN_SITE confirms hardware uptake.
  */
+#include <linux/backlight.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/fb.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_bridge.h>
 #include <drm/drm_bridge_connector.h>
+#include <drm/drm_client_event.h>
 #include <drm/clients/drm_client_setup.h>
+#include <drm/drm_fb_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
@@ -58,12 +63,96 @@ struct x2000_dpu {
 	struct drm_pending_vblank_event *event;
 	u32 event_site;
 	int irq;
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+	struct workqueue_struct *fb_prewarm_wq;
+	struct work_struct fb_prewarm_work;
+#endif
 };
 
 static struct x2000_dpu *to_dpu(struct drm_device *drm)
 {
 	return container_of(drm, struct x2000_dpu, drm);
 }
+
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+static int q2_splash_note(int x, int y)
+{
+	int i;
+
+	x -= 375 / 2 - 24;
+	y -= 320 / 2 - 46;
+	for (i = 0; i < 2; i++) {
+		int dx = x - i * 48, dy = y - (i ? 0 : 10);
+		int cy = dy - 68;
+
+		if (dx * dx + cy * cy <= 13 * 13)
+			return 1;
+		if (dx >= 6 && dx < 13 && dy >= 0 && dy < 68)
+			return 1;
+	}
+	return x >= 6 && x < 61 && (y * 55 + (x - 6) * 10) >= 550 &&
+	       (y * 55 + (x - 6) * 10) < 1265;
+}
+
+static u32 q2_splash_pixel(int x, int y)
+{
+	return q2_splash_note(x, y) ? 0xffc0c0c0U : 0xff101010U;
+}
+
+static bool x2000_paint_early_splash(struct x2000_dpu *d)
+{
+	struct drm_fb_helper *fbh = d->drm.fb_helper;
+	struct fb_info *info;
+	u8 *pixels;
+	u32 pitch;
+	int row, col;
+
+	if (!fbh)
+		return false;
+	info = fbh->info;
+	if (!info || !info->screen_buffer || info->var.xres != 320 ||
+	    info->var.yres != 375 || info->var.bits_per_pixel != 32)
+		return false;
+	pitch = info->fix.line_length;
+	if (pitch < 320 * 4 || (pitch & 3) || info->fix.smem_len < pitch * 375)
+		return false;
+	pixels = info->screen_buffer;
+	for (row = 0; row < 375; row++) {
+		u32 *dst = (u32 *)(pixels + (size_t)row * pitch);
+
+		for (col = 0; col < 320; col++)
+			dst[col] = q2_splash_pixel(row, 319 - col);
+	}
+	dma_wmb();
+	return true;
+}
+
+static void x2000_fb_prewarm(struct work_struct *work)
+{
+	struct x2000_dpu *d = container_of(work, struct x2000_dpu, fb_prewarm_work);
+	bool painted;
+
+	/* Paint the Q2 paired-note splash directly into fbdev DMA memory while
+	 * backlight is still at 0, enable scanout, and raise backlight so the
+	 * splash appears immediately during kernel boot before /init runs.
+	 */
+	painted = x2000_paint_early_splash(d);
+	drm_client_dev_restore(&d->drm, false);
+	if (!painted)
+		painted = x2000_paint_early_splash(d);
+	if (painted) {
+		struct backlight_device *bd = backlight_device_get_by_name("backlight");
+
+		if (bd) {
+			if (bd->props.brightness == 0 && bd->props.max_brightness > 0)
+				backlight_device_set_brightness(bd,
+					(bd->props.max_brightness * 55 + 99) / 100);
+			put_device(&bd->dev);
+		}
+		dev_info(d->drm.dev, "early splash visible\n");
+	}
+}
+#endif
 
 static int x2000_plane_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
@@ -372,10 +461,23 @@ static int x2000_probe(struct platform_device *pdev)
 	ret = devm_request_irq(dev, irq, x2000_irq, 0, dev_name(dev), d);
 	if (ret)
 		return ret;
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+	INIT_WORK(&d->fb_prewarm_work, x2000_fb_prewarm);
+#endif
 	drm_mode_config_reset(&d->drm);
 	ret = drm_dev_register(&d->drm, 0);
-	if (!ret)
+	if (!ret) {
 		drm_client_setup(&d->drm, NULL);
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+		/* Dedicated unbound workqueue so 185 ms panel prepare runs
+		 * asynchronously without blocking deferred_probe_work (mmc1)
+		 * on system_dfl_wq or triggering deprecated system_unbound_wq.
+		 */
+		d->fb_prewarm_wq = alloc_workqueue("x2000-fb", WQ_UNBOUND | WQ_HIGHPRI, 1);
+		if (d->fb_prewarm_wq)
+			queue_work(d->fb_prewarm_wq, &d->fb_prewarm_work);
+#endif
+	}
 	return ret;
 }
 
@@ -383,6 +485,12 @@ static void x2000_remove(struct platform_device *pdev)
 {
 	struct x2000_dpu *d = platform_get_drvdata(pdev);
 
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+	if (d->fb_prewarm_wq) {
+		cancel_work_sync(&d->fb_prewarm_work);
+		destroy_workqueue(d->fb_prewarm_wq);
+	}
+#endif
 	drm_dev_unregister(&d->drm);
 	drm_atomic_helper_shutdown(&d->drm);
 }
@@ -390,13 +498,22 @@ static void x2000_shutdown(struct platform_device *pdev)
 {
 	struct x2000_dpu *d = platform_get_drvdata(pdev);
 
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+	if (d->fb_prewarm_wq)
+		cancel_work_sync(&d->fb_prewarm_work);
+#endif
 	drm_atomic_helper_shutdown(&d->drm);
 }
 static int x2000_suspend(struct device *dev)
 {
 	struct x2000_dpu *d = dev_get_drvdata(dev);
+	int ret;
 
-	int ret = drm_mode_config_helper_suspend(&d->drm);
+#if IS_BUILTIN(CONFIG_DRM_INGENIC_X2000)
+	if (d->fb_prewarm_wq)
+		cancel_work_sync(&d->fb_prewarm_work);
+#endif
+	ret = drm_mode_config_helper_suspend(&d->drm);
 
 	if (!ret && d->stop_failed) {
 		drm_mode_config_helper_resume(&d->drm);
@@ -418,8 +535,17 @@ MODULE_DEVICE_TABLE(of, x2000_match);
 static struct platform_driver x2000_platform_driver = {
 	.probe = x2000_probe, .remove = x2000_remove, .shutdown = x2000_shutdown,
 	.driver = { .name = "ingenic-x2000-dpu", .of_match_table = x2000_match,
-		.pm = pm_sleep_ptr(&x2000_pm_ops) },
+		.pm = pm_sleep_ptr(&x2000_pm_ops),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS },
 };
+#ifdef MODULE
 module_platform_driver(x2000_platform_driver);
+#else
+static int __init x2000_dpu_init(void)
+{
+	return platform_driver_register(&x2000_platform_driver);
+}
+rootfs_initcall(x2000_dpu_init);
+#endif
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Ingenic X2000 direct composer DRM driver");

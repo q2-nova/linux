@@ -116,6 +116,14 @@ static struct platform_driver x2000_dsi_driver = {
 	.remove = x2000_dsi_remove,
 	.driver = { .name = "ingenic-x2000-dsi", .of_match_table = x2000_dsi_match },
 };
+#ifdef MODULE
 module_platform_driver(x2000_dsi_driver);
+#else
+static int __init x2000_dsi_init(void)
+{
+	return platform_driver_register(&x2000_dsi_driver);
+}
+fs_initcall(x2000_dsi_init);
+#endif
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Ingenic X2000 DSI bridge");

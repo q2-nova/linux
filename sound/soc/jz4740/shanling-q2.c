@@ -2,13 +2,39 @@
 /* Q2 PCM topology from stock codec_cs43131.ko. Emulator-qualified only. */
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 #include <sound/pcm_params.h>
+#include <sound/shanling-q2.h>
 #include <sound/soc.h>
 #include "../codecs/cs43130.h"
+
+#if IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
+extern void driver_deferred_probe_trigger(void);
+
+static bool q2_mute_settled;
+
+static void q2_mute_settle_fn(struct work_struct *work)
+{
+	smp_store_release(&q2_mute_settled, true);
+	driver_deferred_probe_trigger();
+}
+
+static DECLARE_DELAYED_WORK(q2_mute_settle_work, q2_mute_settle_fn);
+
+int q2_audio_wait_mute_settled(void)
+{
+	if (!of_machine_is_compatible("shanling,q2"))
+		return 0;
+	if (!smp_load_acquire(&q2_mute_settled))
+		return -EPROBE_DEFER;
+	return 0;
+}
+#endif
 
 struct q2_audio {
 	struct snd_soc_card card;
@@ -138,6 +164,9 @@ static int q2_audio_probe(struct platform_device *pdev)
 	static const char * const prefixes[] = { "DAC0", "DAC1", "DAC2", "DAC3" };
 	struct device *dev = &pdev->dev;
 	struct q2_audio *q2;
+#if IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
+	unsigned long mute_at;
+#endif
 	int i, ret;
 
 	q2 = devm_kzalloc(dev, sizeof(*q2), GFP_KERNEL);
@@ -146,6 +175,9 @@ static int q2_audio_probe(struct platform_device *pdev)
 	q2->mute = devm_gpiod_get(dev, "mute", GPIOD_OUT_HIGH);
 	if (IS_ERR(q2->mute))
 		return dev_err_probe(dev, PTR_ERR(q2->mute), "Cannot get mute GPIO\n");
+#if IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
+	mute_at = jiffies;
+#endif
 	q2->mode = devm_gpiod_get(dev, "mode", GPIOD_OUT_LOW);
 	if (IS_ERR(q2->mode))
 		return dev_err_probe(dev, PTR_ERR(q2->mode), "Cannot get mode GPIO\n");
@@ -162,8 +194,12 @@ static int q2_audio_probe(struct platform_device *pdev)
 	 * unbound card until its components register, so these GPIOs remain
 	 * owned and muted while the codecs acquire reset and power. Stock waits
 	 * 200 ms with mute asserted before enabling the PB1 DAC supply.
+	 * When built in, defer cs43130 probes until a 200 ms delayed_work fires
+	 * so async_synchronize_full() does not stall Run /init.
 	 */
+#if !IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
 	msleep(200);
+#endif
 	ret = devm_add_action_or_reset(dev, q2_put_nodes, q2);
 	if (ret)
 		return ret;
@@ -211,7 +247,17 @@ static int q2_audio_probe(struct platform_device *pdev)
 	q2->card.num_dapm_routes = ARRAY_SIZE(q2_routes);
 	snd_soc_card_set_drvdata(&q2->card, q2);
 	platform_set_drvdata(pdev, &q2->card);
-	return devm_snd_soc_register_card(dev, &q2->card);
+	ret = devm_snd_soc_register_card(dev, &q2->card);
+#if IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
+	if (!ret) {
+		unsigned long target = mute_at + msecs_to_jiffies(200) + 1;
+		unsigned long now = jiffies;
+		unsigned long delay = time_before(now, target) ? target - now : 0;
+
+		schedule_delayed_work(&q2_mute_settle_work, delay);
+	}
+#endif
+	return ret;
 }
 
 static void q2_audio_shutdown(struct platform_device *pdev)
@@ -219,6 +265,9 @@ static void q2_audio_shutdown(struct platform_device *pdev)
 	struct snd_soc_card *card = platform_get_drvdata(pdev);
 	struct q2_audio *q2 = snd_soc_card_get_drvdata(card);
 
+#if IS_BUILTIN(CONFIG_SND_SOC_SHANLING_Q2)
+	cancel_delayed_work_sync(&q2_mute_settle_work);
+#endif
 	snd_soc_poweroff(&pdev->dev);
 	q2_mute(q2);
 }

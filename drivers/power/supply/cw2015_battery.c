@@ -742,6 +742,7 @@ static struct i2c_driver cw_bat_driver = {
 		.name = "cw2015",
 		.of_match_table = cw2015_of_match,
 		.pm = &cw_bat_pm_ops,
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = cw_bat_probe,
 	.id_table = cw_bat_id_table,

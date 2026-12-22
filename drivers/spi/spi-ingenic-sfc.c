@@ -1715,9 +1715,11 @@ static void ingenic_sfc_launch_check(struct ingenic_sfc *sfc, bool holds_mtd_loc
 }
 
 /*
- * Record check_part when it appears (under mtd_table_mutex); the check
- * thread itself waits until late_initcall so partition probes finish
- * uncontended first.
+ * Record check_part when it appears (under mtd_table_mutex). Launch the check
+ * thread as soon as the final Q2 partition ("userdata") finishes its initial
+ * bad-block scan so SPI-NAND reaches 75 MHz while other drivers probe, before
+ * /init mounts rootfs or attaches UBI. Fall back to late_initcall on layouts
+ * without a userdata partition.
  */
 static void ingenic_sfc_mtd_add(struct mtd_info *mtd)
 {
@@ -1725,20 +1727,25 @@ static void ingenic_sfc_mtd_add(struct mtd_info *mtd)
 	struct spi_controller *ctlr;
 	struct ingenic_sfc *sfc;
 
-	if (strcmp(mtd->name, sfc_check_part) || !mtd_type_is_nand(mtd) ||
-	    !mtd->writesize || !parent || parent->bus != &spi_bus_type)
+	if (!mtd_type_is_nand(mtd) || !mtd->writesize || !parent ||
+	    parent->bus != &spi_bus_type)
 		return;
 	ctlr = to_spi_device(parent)->controller;
 	if (ctlr->mem_ops != &ingenic_sfc_mem_ops)
 		return;
 	sfc = spi_controller_get_devdata(ctlr);
-	if (READ_ONCE(sfc->check_mtd) ||
-	    READ_ONCE(sfc->check_state) != CHECK_PENDING ||
-	    __get_mtd_device(mtd))
+	if (strcmp(mtd->name, sfc_check_part) == 0) {
+		if (READ_ONCE(sfc->check_mtd) ||
+		    READ_ONCE(sfc->check_state) != CHECK_PENDING ||
+		    __get_mtd_device(mtd))
+			return;
+		smp_store_release(&sfc->check_mtd, mtd);
+		smp_mb();
+		if (atomic_read(&sfc_late_done))
+			ingenic_sfc_launch_check(sfc, true);
 		return;
-	smp_store_release(&sfc->check_mtd, mtd);
-	smp_mb();
-	if (atomic_read(&sfc_late_done))
+	}
+	if (strcmp(mtd->name, "userdata") == 0 && READ_ONCE(sfc->check_mtd))
 		ingenic_sfc_launch_check(sfc, true);
 }
 

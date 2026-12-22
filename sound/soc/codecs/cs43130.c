@@ -34,9 +34,12 @@
 #include <linux/mutex.h>
 #include <linux/workqueue.h>
 #include <sound/jack.h>
+#include <sound/shanling-q2.h>
 
 #include "cs43130.h"
 #include "cirrus_legacy.h"
+
+static DEFINE_MUTEX(cs43130_probe_mutex);
 
 static const struct reg_default cs43130_reg_defaults[] = {
 	{CS43130_SYS_CLK_CTL_1, 0x06},
@@ -2995,7 +2998,7 @@ static int cs43130_reset_assert(struct cs43130_private *cs43130)
 	return ret;
 }
 
-static int cs43130_i2c_probe(struct i2c_client *client)
+static int cs43130_i2c_probe_locked(struct i2c_client *client)
 {
 	const struct snd_soc_component_driver *component_driver;
 	struct cs43130_private *cs43130;
@@ -3293,12 +3296,27 @@ static const struct i2c_device_id cs43130_i2c_id[] = {
 
 MODULE_DEVICE_TABLE(i2c, cs43130_i2c_id);
 
+static int cs43130_i2c_probe(struct i2c_client *client)
+{
+	int ret;
+
+	ret = q2_audio_wait_mute_settled();
+	if (ret)
+		return ret;
+
+	mutex_lock(&cs43130_probe_mutex);
+	ret = cs43130_i2c_probe_locked(client);
+	mutex_unlock(&cs43130_probe_mutex);
+	return ret;
+}
+
 static struct i2c_driver cs43130_i2c_driver = {
 	.driver = {
 		.name			= "cs43130",
 		.of_match_table		= of_match_ptr(cs43130_of_match),
 		.acpi_match_table	= ACPI_PTR(cs43130_acpi_match),
 		.pm			= pm_ptr(&cs43130_runtime_pm),
+		.probe_type		= PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.id_table	= cs43130_i2c_id,
 	.probe		= cs43130_i2c_probe,
