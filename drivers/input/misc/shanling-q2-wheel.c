@@ -214,6 +214,7 @@ static struct i2c_driver q2_wheel_driver = {
 		.name = "shanling-q2-wheel",
 		.pm = pm_sleep_ptr(&q2_wheel_pm_ops),
 		.of_match_table = q2_wheel_of_match,
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 };
 module_i2c_driver(q2_wheel_driver);

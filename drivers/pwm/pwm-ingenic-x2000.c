@@ -597,6 +597,14 @@ static struct platform_driver x2000_pwm_driver = {
 		.of_match_table = x2000_pwm_match,
 	},
 };
+#ifdef MODULE
 module_platform_driver(x2000_pwm_driver);
+#else
+static int __init x2000_pwm_init(void)
+{
+	return platform_driver_register(&x2000_pwm_driver);
+}
+subsys_initcall(x2000_pwm_init);
+#endif
 MODULE_DESCRIPTION("Ingenic X2000 standalone PWM controller");
 MODULE_LICENSE("GPL");

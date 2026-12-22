@@ -109,8 +109,6 @@ static int q2_prepare(struct drm_panel *panel)
 	ret = regulator_enable(p->vdd33);
 	if (ret)
 		goto disable28;
-	gpiod_set_value_cansleep(p->reset, 0);
-	usleep_range(10000, 11000);
 	gpiod_set_value_cansleep(p->reset, 1);
 	usleep_range(10000, 11000);
 	gpiod_set_value_cansleep(p->reset, 0);
@@ -252,6 +250,14 @@ static struct mipi_dsi_driver q2_panel_driver = {
 		.of_match_table = q2_panel_match,
 	},
 };
+#ifdef MODULE
 module_mipi_dsi_driver(q2_panel_driver);
+#else
+static int __init q2_panel_init(void)
+{
+	return mipi_dsi_driver_register(&q2_panel_driver);
+}
+fs_initcall_sync(q2_panel_init);
+#endif
 MODULE_DESCRIPTION("Shanling Q2 H0209S DSI panel");
 MODULE_LICENSE("GPL");

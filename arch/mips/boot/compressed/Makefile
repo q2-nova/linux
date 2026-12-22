@@ -20,7 +20,7 @@ BOOT_HEAP_SIZE := 0x400000
 # Disable Function Tracer
 KBUILD_CFLAGS := $(filter-out $(CC_FLAGS_FTRACE), $(KBUILD_CFLAGS))
 
-KBUILD_CFLAGS := $(filter-out -fstack-protector, $(KBUILD_CFLAGS))
+KBUILD_CFLAGS := $(filter-out -fstack-protector -Os, $(KBUILD_CFLAGS)) -O2
 
 # Disable lq/sq in zboot
 ifdef CONFIG_CPU_LOONGSON64

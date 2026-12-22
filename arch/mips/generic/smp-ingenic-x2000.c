@@ -16,12 +16,15 @@
  */
 
 #include <linux/cpu.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
 #include <linux/kexec.h>
 #include <linux/libfdt.h>
+#include <linux/math64.h>
 #include <linux/reboot.h>
+#include <linux/sched/clock.h>
 #include <linux/uaccess.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -313,6 +316,35 @@ int __init register_ingenic_x2000_smp_ops(void)
 	_machine_kexec_shutdown = x2000_kexec_shutdown;
 #endif
 	register_smp_ops(&x2000_smp_ops);
+
+	return 0;
+}
+
+unsigned long calibrate_delay_is_known(void)
+{
+	unsigned int cpu = smp_processor_id();
+	unsigned long loops = 65536;
+	u64 t0, dt;
+
+	if ((read_c0_prid() & PRID_IMP_MASK) != PRID_IMP_XBURST2)
+		return 0;
+
+	if (cpu != 0 && cpu_data[0].udelay_val)
+		return cpu_data[0].udelay_val;
+
+	/* Measure __delay() against the 24 MHz X2000 OST (~1-2 ms instead of
+	 * 6 jiffies / 60 ms at HZ=100), adapting dynamically to silicon or QEMU.
+	 */
+	while (loops <= (1UL << 24)) {
+		t0 = sched_clock();
+		__delay(loops);
+		dt = sched_clock() - t0;
+		if (dt >= 1000000ULL)
+			return div64_u64((u64)loops * (NSEC_PER_SEC / HZ), dt);
+		if (dt == 0)
+			return 0;
+		loops <<= 1;
+	}
 
 	return 0;
 }

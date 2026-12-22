@@ -1841,7 +1841,15 @@ static struct platform_driver axp20x_regulator_driver = {
 	},
 };
 
+#ifdef MODULE
 module_platform_driver(axp20x_regulator_driver);
+#else
+static int __init axp20x_regulator_init(void)
+{
+	return platform_driver_register(&axp20x_regulator_driver);
+}
+subsys_initcall_sync(axp20x_regulator_init);
+#endif
 
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Carlo Caione <carlo@caione.org>");

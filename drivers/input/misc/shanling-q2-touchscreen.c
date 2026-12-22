@@ -384,6 +384,7 @@ static struct i2c_driver q2_touch_driver = {
 		.of_match_table = q2_touch_of_match,
 		.dev_groups = q2_touch_groups,
 		.pm = pm_sleep_ptr(&q2_touch_pm),
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = q2_touch_probe,
 	.shutdown = q2_touch_shutdown,

@@ -1299,5 +1299,9 @@ error:
 	return ret;
 }
 
+#ifdef MODULE
 module_init(drm_core_init);
+#else
+fs_initcall(drm_core_init);
+#endif
 module_exit(drm_core_exit);

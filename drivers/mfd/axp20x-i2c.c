@@ -238,7 +238,15 @@ static struct i2c_driver axp20x_i2c_driver = {
 	.id_table	= axp20x_i2c_id,
 };
 
+#ifdef MODULE
 module_i2c_driver(axp20x_i2c_driver);
+#else
+static int __init axp20x_i2c_init(void)
+{
+	return i2c_add_driver(&axp20x_i2c_driver);
+}
+subsys_initcall_sync(axp20x_i2c_init);
+#endif
 
 MODULE_DESCRIPTION("PMIC MFD I2C driver for AXP20X");
 MODULE_AUTHOR("Carlo Caione <carlo@caione.org>");
